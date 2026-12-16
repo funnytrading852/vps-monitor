@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>44-Account VPS Live Monitor</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    :root { --bg:#0d1117; --card:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --green:#3fb950; --red:#f85149; --amber:#d29922; }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace; }
+    body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); }
+    .hidden { display: none !important; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
+    .login-box { max-width: 360px; margin: 12vh auto; display: flex; flex-direction: column; gap: 10px; }
+    input, select, button { padding: 9px 12px; border-radius: 6px; border: 1px solid var(--border); background: #0d1117; color: var(--text); }
+    button { background: #238636; border: none; cursor: pointer; font-weight: 600; }
+    button.sec { background: #21262d; border: 1px solid var(--border); }
+    .topbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .kpi-label { font-size: 12px; color: var(--muted); }
+    .kpi-val { font-size: 20px; font-weight: 700; margin-top: 4px; }
+    .pos { color: var(--green); } .neg { color: var(--red); } .warn { color: var(--amber); }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; white-space: nowrap; }
+    th, td { padding: 9px 10px; text-align: right; border-bottom: 1px solid var(--border); }
+    th { background: #161b22; color: var(--muted); position: sticky; top: 0; }
+    th:nth-child(-n+4), td:nth-child(-n+4) { text-align: left; }
+    tr.row-dead { background: rgba(248, 81, 73, 0.16); }
+    tr.row-warn { background: rgba(210, 153, 34, 0.14); }
+    .badge { padding: 2px 7px; border-radius: 99px; font-size: 11px; font-weight: 700; }
+    .b-ok { background: rgba(63,185,80,.18); color: var(--green); }
+    .b-dead { background: rgba(248,81,73,.25); color: var(--red); }
+    .b-warn { background: rgba(210,153,34,.25); color: var(--amber); }
+  </style>
+</head>
+<body>
+  <div id="loginView" class="card login-box">
+    <h3 style="margin:0">VPS Monitor 登入</h3>
+    <input id="email" type="email" placeholder="Email" />
+    <input id="password" type="password" placeholder="Password" />
+    <button onclick="signIn()">Sign In</button>
+    <div id="loginErr" class="neg" style="font-size:12px"></div>
+  </div>
+
+  <div id="appView" class="hidden">
+    <div class="topbar">
+      <div>
+        <strong style="font-size:17px">MT4/MT5 Fleet Monitor</strong>
+        <span id="lastSync" style="font-size:12px; color:var(--muted); margin-left:10px"></span>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+        <select id="sortBy" onchange="render()">
+          <option value="pnl_asc">最深浮虧排頭 (Floating PnL ↑)</option>
+          <option value="vps">按 VPS 順序 (VPS Name)</option>
+          <option value="dd_asc">按浮虧百分比 (DD% ↑)</option>
+          <option value="status">異常斷線排頭 (Alerts First)</option>
+        </select>
+        <button class="sec" onclick="fetchData()">Refresh</button>
+        <button class="sec" onclick="signOut()">Logout</button>
+      </div>
+    </div>
+
+    <div id="kpiGrid" class="kpi-grid"></div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Status</th><th>VPS</th><th>Account</th><th>Cur</th>
+            <th>Balance</th><th>Equity</th><th>Floating PnL</th>
+            <th>DD%</th><th>Margin Lvl</th><th>Pos</th><th>Age(s)</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const SUPABASE_URL = "https://viwsnkfvooozzougetld.supabase.co";
+    const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_4_fmDI6AMSb09XzsP4nPLQ_DOPLlEeA";
+    const OFFLINE_THRESHOLD_SEC = 25;
+
+    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+    let rows = [];
+    let timer = null;
+
+    async function init() {
+      const { data: { session } } = await sb.auth.getSession();
+      if (session) showApp();
+      sb.auth.onAuthStateChange((_ev, s) => s ? showApp() : showLogin());
+    }
+
+    async function signIn() {
+      document.getElementById("loginErr").textContent = "";
+      const email = document.getElementById("email").value.trim();
+      const password = document.getElementById("password").value;
+      const { error } = await sb.auth.signInWithPassword({ email, password });
+      if (error) document.getElementById("loginErr").textContent = error.message;
+    }
+
+    async function signOut() {
+      if (timer) clearInterval(timer);
+      await sb.auth.signOut();
+    }
+
+    function showLogin() {
+      document.getElementById("loginView").classList.remove("hidden");
+      document.getElementById("appView").classList.add("hidden");
+    }
+
+    function showApp() {
+      document.getElementById("loginView").classList.add("hidden");
+      document.getElementById("appView").classList.remove("hidden");
+      fetchData();
+      if (timer) clearInterval(timer);
+      timer = setInterval(() => {
+        // Pause polling when tab is hidden to protect Supabase Free Tier 5GB egress
+        if (!document.hidden) fetchData();
+      }, 5000);
+    }
+
+    async function fetchData() {
+      const { data, error } = await sb.from("mt_accounts").select("*");
+      if (error) { console.error(error); return; }
+      rows = data || [];
+      render();
+      document.getElementById("lastSync").textContent =
+        "Updated: " + new Date().toLocaleTimeString();
+    }
+
+    function getStatus(r, nowSec) {
+      const vpsAge = nowSec - (r.vps_ts || 0);
+      const mtAge  = nowSec - (r.mt_ts || 0);
+      if (vpsAge > OFFLINE_THRESHOLD_SEC) return { code: 0, label: "VPS OFF", cls: "b-dead", rowCls: "row-dead", age: vpsAge };
+      if (mtAge  > OFFLINE_THRESHOLD_SEC) return { code: 1, label: "MT CRASH", cls: "b-dead", rowCls: "row-dead", age: mtAge };
+      if (!r.connected)                   return { code: 2, label: "BROKER OFF", cls: "b-warn", rowCls: "row-warn", age: mtAge };
+      return { code: 3, label: "ONLINE", cls: "b-ok",
