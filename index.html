@@ -135,4 +135,78 @@
       if (vpsAge > OFFLINE_THRESHOLD_SEC) return { code: 0, label: "VPS OFF", cls: "b-dead", rowCls: "row-dead", age: vpsAge };
       if (mtAge  > OFFLINE_THRESHOLD_SEC) return { code: 1, label: "MT CRASH", cls: "b-dead", rowCls: "row-dead", age: mtAge };
       if (!r.connected)                   return { code: 2, label: "BROKER OFF", cls: "b-warn", rowCls: "row-warn", age: mtAge };
-      return { code: 3, label: "ONLINE", cls: "b-ok",
+      return { code: 3, label: "ONLINE", cls: "b-ok", rowCls: "", age: mtAge };
+    }
+
+    function fmt(n) {
+      return Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function render() {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const enriched = rows.map(r => {
+        const st = getStatus(r, nowSec);
+        const ddPct = r.balance > 0 ? (r.floating_pnl / r.balance) * 100 : 0;
+        return { ...r, st, ddPct };
+      });
+
+      const alerts = enriched.filter(r => r.st.code < 3).length;
+      document.title = alerts > 0 ? `[⚠️ ${alerts} ALERT] VPS Monitor` : `✅ ${enriched.length} Live | VPS Monitor`;
+
+      // Group summary by currency so USD and USC (Cent) never mix
+      const byCur = {};
+      for (const r of enriched) {
+        const c = r.currency || "USD";
+        if (!byCur[c]) byCur[c] = { bal: 0, eq: 0, pnl: 0, count: 0 };
+        byCur[c].bal += r.balance;
+        byCur[c].eq  += r.equity;
+        byCur[c].pnl += r.floating_pnl;
+        byCur[c].count += 1;
+      }
+
+      let kpiHtml = `
+        <div class="card">
+          <div class="kpi-label">Fleet Health</div>
+          <div class="kpi-val ${alerts > 0 ? 'neg' : 'pos'}">${enriched.length - alerts} / ${enriched.length} Online</div>
+          <div class="kpi-label">${alerts} Offline / Alerts</div>
+        </div>`;
+
+      for (const [cur, g] of Object.entries(byCur)) {
+        const dd = g.bal > 0 ? (g.pnl / g.bal) * 100 : 0;
+        kpiHtml += `
+          <div class="card">
+            <div class="kpi-label">Total ${cur} (${g.count} accs) | Bal: ${fmt(g.bal)}</div>
+            <div class="kpi-val ${g.pnl >= 0 ? 'pos' : 'neg'}">${g.pnl >= 0 ? '+' : ''}${fmt(g.pnl)} (${dd.toFixed(2)}%)</div>
+            <div class="kpi-label">Equity: ${fmt(g.eq)}</div>
+          </div>`;
+      }
+      document.getElementById("kpiGrid").innerHTML = kpiHtml;
+
+      const sort = document.getElementById("sortBy").value;
+      enriched.sort((a, b) => {
+        if (sort === "pnl_asc") return a.floating_pnl - b.floating_pnl;
+        if (sort === "dd_asc")  return a.ddPct - b.ddPct;
+        if (sort === "status")  return a.st.code - b.st.code || a.floating_pnl - b.floating_pnl;
+        return a.vps_name.localeCompare(b.vps_name) || a.login - b.login;
+      });
+
+      document.getElementById("tbody").innerHTML = enriched.map(r => `
+        <tr class="${r.st.rowCls}">
+          <td><span class="badge ${r.st.cls}">${r.st.label}</span></td>
+          <td>${r.vps_name}</td>
+          <td><strong>${r.login}</strong> <span style="color:var(--muted)">(${r.platform})</span></td>
+          <td>${r.currency}</td>
+          <td>${fmt(r.balance)}</td>
+          <td>${fmt(r.equity)}</td>
+          <td class="${r.floating_pnl >= 0 ? 'pos' : 'neg'}"><strong>${r.floating_pnl >= 0 ? '+' : ''}${fmt(r.floating_pnl)}</strong></td>
+          <td class="${r.ddPct < -10 ? 'neg' : (r.ddPct < 0 ? 'warn' : 'pos')}">${r.ddPct.toFixed(2)}%</td>
+          <td>${r.margin > 0 ? r.margin_level.toFixed(0) + '%' : '-'}</td>
+          <td>${r.open_positions}</td>
+          <td>${Math.max(0, r.st.age)}s</td>
+        </tr>`).join("");
+    }
+
+    init();
+  </script>
+</body>
+</html>
