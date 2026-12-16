@@ -160,8 +160,10 @@
     }
 
     function getAccType(r) {
-      if (r.account_type) return String(r.account_type).toUpperCase();
-      return String(r.server || "").toLowerCase().includes("demo") ? "DEMO" : "LIVE";
+  const srv = String(r.server || "").toLowerCase();
+  if (srv.includes("demo")) return "DEMO";
+  if (r.account_type) return String(r.account_type).toUpperCase();
+  return "LIVE";
     }
 
     function getEffectiveCurrency(r) {
