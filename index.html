@@ -38,7 +38,7 @@
     <h3 style="margin:0">VPS Monitor 登入</h3>
     <input id="email" type="email" placeholder="Email" />
     <input id="password" type="password" placeholder="Password" />
-    <button onclick="signIn()">Sign In</button>
+    <button id="btnSignIn" type="button">Sign In</button>
     <div id="loginErr" class="neg" style="font-size:12px"></div>
   </div>
 
@@ -49,14 +49,14 @@
         <span id="lastSync" style="font-size:12px; color:var(--muted); margin-left:10px"></span>
       </div>
       <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
-        <select id="sortBy" onchange="render()">
+        <select id="sortBy">
           <option value="pnl_asc">最深浮虧排頭 (Floating PnL ↑)</option>
           <option value="vps">按 VPS 順序 (VPS Name)</option>
           <option value="dd_asc">按浮虧百分比 (DD% ↑)</option>
           <option value="status">異常斷線排頭 (Alerts First)</option>
         </select>
-        <button class="sec" onclick="fetchData()">Refresh</button>
-        <button class="sec" onclick="signOut()">Logout</button>
+        <button id="btnRefresh" class="sec" type="button">Refresh</button>
+        <button id="btnSignOut" class="sec" type="button">Logout</button>
       </div>
     </div>
 
@@ -81,27 +81,37 @@
     const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_4_fmDI6AMSb09XzsP4nPLQ_DOPLlEeA";
     const OFFLINE_THRESHOLD_SEC = 25;
 
-    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+    const errEl = document.getElementById("loginErr");
+    let sb = null;
     let rows = [];
     let timer = null;
 
-    async function init() {
-      const { data: { session } } = await sb.auth.getSession();
-      if (session) showApp();
-      sb.auth.onAuthStateChange((_ev, s) => s ? showApp() : showLogin());
+    function setErr(msg) {
+      errEl.textContent = msg || "";
     }
 
     async function signIn() {
-      document.getElementById("loginErr").textContent = "";
-      const email = document.getElementById("email").value.trim();
-      const password = document.getElementById("password").value;
-      const { error } = await sb.auth.signInWithPassword({ email, password });
-      if (error) document.getElementById("loginErr").textContent = error.message;
+      setErr("");
+      if (!sb) { setErr("Supabase SDK 未載入，請檢查網絡或關閉插件"); return; }
+      const btn = document.getElementById("btnSignIn");
+      btn.disabled = true;
+      btn.textContent = "Signing in...";
+      try {
+        const email = document.getElementById("email").value.trim();
+        const password = document.getElementById("password").value;
+        const { error } = await sb.auth.signInWithPassword({ email, password });
+        if (error) setErr(error.message);
+      } catch (e) {
+        setErr("Error: " + (e.message || e));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Sign In";
+      }
     }
 
     async function signOut() {
       if (timer) clearInterval(timer);
-      await sb.auth.signOut();
+      if (sb) await sb.auth.signOut();
     }
 
     function showLogin() {
@@ -115,12 +125,12 @@
       fetchData();
       if (timer) clearInterval(timer);
       timer = setInterval(() => {
-        // Pause polling when tab is hidden to protect Supabase Free Tier 5GB egress
         if (!document.hidden) fetchData();
       }, 5000);
     }
 
     async function fetchData() {
+      if (!sb) return;
       const { data, error } = await sb.from("mt_accounts").select("*");
       if (error) { console.error(error); return; }
       rows = data || [];
@@ -153,7 +163,6 @@
       const alerts = enriched.filter(r => r.st.code < 3).length;
       document.title = alerts > 0 ? `[⚠️ ${alerts} ALERT] VPS Monitor` : `✅ ${enriched.length} Live | VPS Monitor`;
 
-      // Group summary by currency so USD and USC (Cent) never mix
       const byCur = {};
       for (const r of enriched) {
         const c = r.currency || "USD";
@@ -204,6 +213,25 @@
           <td>${r.open_positions}</td>
           <td>${Math.max(0, r.st.age)}s</td>
         </tr>`).join("");
+    }
+
+    async function init() {
+      document.getElementById("btnSignIn").addEventListener("click", signIn);
+      document.getElementById("btnSignOut").addEventListener("click", signOut);
+      document.getElementById("btnRefresh").addEventListener("click", fetchData);
+      document.getElementById("sortBy").addEventListener("change", render);
+      document.getElementById("password").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") signIn();
+      });
+
+      if (!window.supabase) {
+        setErr("載入 Supabase SDK 失敗，請檢查網絡或用無痕模式測試");
+        return;
+      }
+      sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+      const { data: { session } } = await sb.auth.getSession();
+      if (session) showApp();
+      sb.auth.onAuthStateChange((_ev, s) => s ? showApp() : showLogin());
     }
 
     init();
