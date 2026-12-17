@@ -70,6 +70,12 @@
           <option value="LIVE">只睇真倉 (Live Only)</option>
           <option value="DEMO">只睇模擬 (Demo Only)</option>
         </select>
+        <select id="filterVps">
+          <option value="ALL">全部 VPS (All VPS)</option>
+        </select>
+        <select id="filterBroker">
+          <option value="ALL">全部 Broker (All Brokers)</option>
+        </select>
         <select id="sortBy">
           <option value="pnl_asc">最深浮虧排頭 (Floating PnL ↑)</option>
           <option value="vps">按 VPS 順序 (VPS Name)</option>
@@ -115,6 +121,22 @@
 
     function setErr(msg) { errEl.textContent = msg || ""; }
 
+    function escapeHtml(s) {
+      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function updateFilterOptions(selectId, defaultLabel, values) {
+      const el = document.getElementById(selectId);
+      const uniqueSorted = [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b));
+      const key = JSON.stringify(uniqueSorted);
+      if (el.dataset.opts === key) return;
+      const current = el.value || "ALL";
+      el.dataset.opts = key;
+      el.innerHTML = `<option value="ALL">${defaultLabel}</option>` +
+        uniqueSorted.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join("");
+      el.value = uniqueSorted.includes(current) ? current : "ALL";
+    }
+
     async function signIn() {
       setErr("");
       if (!sb) { setErr("Supabase SDK 未載入，請檢查網絡或關閉插件"); return; }
@@ -159,6 +181,8 @@
       const { data, error } = await sb.from("mt_accounts").select("*");
       if (error) { console.error(error); return; }
       rows = data || [];
+      updateFilterOptions("filterVps", "全部 VPS (All VPS)", rows.map(r => r.vps_name));
+      updateFilterOptions("filterBroker", "全部 Broker (All Brokers)", rows.map(r => r.broker));
       render();
       document.getElementById("lastSync").textContent =
         "Updated: " + new Date().toLocaleTimeString();
@@ -279,7 +303,14 @@
       document.getElementById("kpiGrid").innerHTML = kpiHtml;
 
       const filterType = document.getElementById("filterType").value;
-      const visible = enriched.filter(r => filterType === "ALL" || r.accType === filterType);
+      const filterVps = document.getElementById("filterVps").value;
+      const filterBroker = document.getElementById("filterBroker").value;
+
+      const visible = enriched.filter(r =>
+        (filterType === "ALL" || r.accType === filterType) &&
+        (filterVps === "ALL" || (r.vps_name || "") === filterVps) &&
+        (filterBroker === "ALL" || (r.broker || "") === filterBroker)
+      );
 
       const sort = document.getElementById("sortBy").value;
       visible.sort((a, b) => {
@@ -319,6 +350,8 @@
       document.getElementById("btnRefresh").addEventListener("click", fetchData);
       document.getElementById("sortBy").addEventListener("change", render);
       document.getElementById("filterType").addEventListener("change", render);
+      document.getElementById("filterVps").addEventListener("change", render);
+      document.getElementById("filterBroker").addEventListener("change", render);
       document.getElementById("password").addEventListener("keydown", (e) => {
         if (e.key === "Enter") signIn();
       });
