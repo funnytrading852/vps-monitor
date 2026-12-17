@@ -6,6 +6,16 @@
   <title>44-Account VPS Live Monitor</title>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
+    .symbols-wrap {
+  max-width: 190px;
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
     :root { --bg:#0d1117; --card:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --green:#3fb950; --red:#f85149; --amber:#d29922; --blue:#58a6ff; }
     * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace; }
     body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); }
@@ -291,7 +301,9 @@
           <td class="${r.ddPct < -10 ? 'neg' : (r.ddPct < 0 ? 'warn' : 'pos')}">${r.ddPct.toFixed(2)}%</td>
           <td>${r.margin > 0 ? r.margin_level.toFixed(0) + '%' : '-'}</td>
           <td>${r.open_positions}</td>
-          <td style="text-align:left; color:var(--blue); font-size:12px">${r.active_symbols || '-'}</td>
+          <td style="text-align:left; color:var(--blue); font-size:12px">
+           <div class="symbols-wrap" title="${r.active_symbols || '-'}">${r.active_symbols || '-'}</div>
+          </td>
           <td>${Math.max(0, r.st.age)}s</td>
         </tr>`).join("");
     }
