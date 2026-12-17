@@ -20,6 +20,17 @@
     button { background: #238636; border: none; cursor: pointer; font-weight: 600; }
     button.sec { background: #21262d; border: 1px solid var(--border); }
     .topbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+    .alert-banner {
+      background: rgba(248, 81, 73, 0.16);
+      border: 1px solid var(--red);
+      border-radius: 8px;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      font-size: 13px;
+      line-height: 1.5;
+      color: #ffb3ad;
+    }
+    .alert-banner strong { color: var(--red); }
     .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 14px; }
     .kpi-label { font-size: 12px; color: var(--muted); }
     .kpi-val { font-size: 19px; font-weight: 700; margin: 4px 0; }
@@ -32,6 +43,7 @@
     th:nth-child(-n+6), td:nth-child(-n+6) { text-align: left; }
     tr.row-dead { background: rgba(248, 81, 73, 0.16); }
     tr.row-warn { background: rgba(210, 153, 34, 0.14); }
+    tr.row-dd   { background: rgba(248, 81, 73, 0.10); }
     .badge { padding: 2px 7px; border-radius: 99px; font-size: 11px; font-weight: 700; }
     .b-ok { background: rgba(63,185,80,.18); color: var(--green); }
     .b-dead { background: rgba(248,81,73,.25); color: var(--red); }
@@ -87,12 +99,14 @@
           <option value="pnl_asc">最深浮虧排頭 (Floating PnL ↑)</option>
           <option value="vps">按 VPS 順序 (VPS Name)</option>
           <option value="dd_asc">按浮虧百分比 (DD% ↑)</option>
-          <option value="status">異常斷線排頭 (Alerts First)</option>
+          <option value="status">異常斷線 / DD警報排頭 (Alerts First)</option>
         </select>
         <button id="btnRefresh" class="sec" type="button">Refresh</button>
         <button id="btnSignOut" class="sec" type="button">Logout</button>
       </div>
     </div>
+
+    <div id="ddAlertBanner" class="alert-banner hidden"></div>
 
     <div id="kpiGrid" class="kpi-grid"></div>
 
@@ -117,6 +131,7 @@
     const SUPABASE_URL = "https://viwsnkfvooozzougetld.supabase.co";
     const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_4_fmDI6AMSb09XzsP4nPLQ_DOPLlEeA";
     const OFFLINE_THRESHOLD_SEC = 60;
+    const DD_ALERT_PCT = 5.0; // Trigger alert when DD <= -5.0% (both LIVE and DEMO)
 
     const USD_TO_HKD = 7.80;
     const USC_PER_USD = 100.0;
@@ -255,12 +270,36 @@
         const accType = getAccType(r);
         const effCur = getEffectiveCurrency(r);
         const ddPct = r.balance > 0 ? (r.floating_pnl / r.balance) * 100 : 0;
+        const isDdAlert = ddPct <= -DD_ALERT_PCT;
         const eaList = parseEaNames(r.active_eas);
-        return { ...r, st, accType, effCur, ddPct, eaList };
+        const rowCls = st.rowCls || (isDdAlert ? "row-dd" : "");
+        return { ...r, st, accType, effCur, ddPct, isDdAlert, eaList, rowCls };
       });
 
-      const alerts = enriched.filter(r => r.st.code < 3).length;
-      document.title = alerts > 0 ? `[⚠️ ${alerts} ALERT] VPS Monitor` : `✅ ${enriched.length} Live | VPS Monitor`;
+      const offlineAlerts = enriched.filter(r => r.st.code < 3).length;
+      const ddAlerts = enriched.filter(r => r.isDdAlert).sort((a, b) => a.ddPct - b.ddPct);
+
+      // Update browser tab title
+      const titleParts = [];
+      if (offlineAlerts > 0) titleParts.push(`⚠️ ${offlineAlerts} OFF`);
+      if (ddAlerts.length > 0) titleParts.push(`🔥 ${ddAlerts.length} DD≥${DD_ALERT_PCT}%`);
+      document.title = titleParts.length > 0
+        ? `[${titleParts.join(" | ")}] VPS Monitor`
+        : `✅ ${enriched.length} Online | VPS Monitor`;
+
+      // Render DD >= 5% alert banner
+      const bannerEl = document.getElementById("ddAlertBanner");
+      if (ddAlerts.length > 0) {
+        const itemsHtml = ddAlerts.map(r =>
+          `<span class="badge ${r.accType === 'LIVE' ? 'b-live' : 'b-demo'}">${r.accType}</span> ` +
+          `<strong>${r.login}</strong> (${escapeHtml(r.vps_name || '')}: ${r.ddPct.toFixed(2)}%)`
+        ).join(" &nbsp;|&nbsp; ");
+        bannerEl.innerHTML = `<strong>🔥 DD ≥ ${DD_ALERT_PCT}% 警報 (${ddAlerts.length} 個戶口)：</strong> ${itemsHtml}`;
+        bannerEl.classList.remove("hidden");
+      } else {
+        bannerEl.classList.add("hidden");
+        bannerEl.innerHTML = "";
+      }
 
       const liveAccs = enriched.filter(r => r.accType === "LIVE");
       let liveBalUsd = 0, liveEqUsd = 0, livePnlUsd = 0;
@@ -296,8 +335,8 @@
       let kpiHtml = `
         <div class="card">
           <div class="kpi-label">Fleet Health (${liveAccs.length} Live / ${demoAccs.length} Demo)</div>
-          <div class="kpi-val ${alerts > 0 ? 'neg' : 'pos'}">${enriched.length - alerts} / ${enriched.length} Online</div>
-          <div class="kpi-sub">${alerts} Offline / Alerts</div>
+          <div class="kpi-val ${offlineAlerts > 0 ? 'neg' : 'pos'}">${enriched.length - offlineAlerts} / ${enriched.length} Online</div>
+          <div class="kpi-sub">${offlineAlerts} Offline | <span class="${ddAlerts.length > 0 ? 'neg' : ''}">${ddAlerts.length} DD≥${DD_ALERT_PCT}%</span></div>
         </div>
         <div class="card card-highlight">
           <div class="kpi-label">ALL LIVE TOTAL (${liveAccs.length} accs | 1 USD = ${USD_TO_HKD} HKD)</div>
@@ -353,12 +392,16 @@
       visible.sort((a, b) => {
         if (sort === "pnl_asc") return toUsd(a.floating_pnl, a.effCur) - toUsd(b.floating_pnl, b.effCur);
         if (sort === "dd_asc")  return a.ddPct - b.ddPct;
-        if (sort === "status")  return a.st.code - b.st.code || a.floating_pnl - b.floating_pnl;
+        if (sort === "status") {
+          const prioA = a.st.code < 3 ? a.st.code : (a.isDdAlert ? 2.5 : 3);
+          const prioB = b.st.code < 3 ? b.st.code : (b.isDdAlert ? 2.5 : 3);
+          return prioA - prioB || a.ddPct - b.ddPct;
+        }
         return a.vps_name.localeCompare(b.vps_name) || a.login - b.login;
       });
 
       document.getElementById("tbody").innerHTML = visible.map(r => `
-        <tr class="${r.st.rowCls}">
+        <tr class="${r.rowCls}">
           <td><span class="badge ${r.st.cls}">${r.st.label}</span></td>
           <td><span class="badge ${r.accType === 'LIVE' ? 'b-live' : 'b-demo'}">${r.accType}</span></td>
           <td><strong>${escapeHtml(r.vps_name || '')}</strong></td>
@@ -368,7 +411,9 @@
           <td>${fmt(r.balance)}</td>
           <td>${fmt(r.equity)}</td>
           <td class="${r.floating_pnl >= 0 ? 'pos' : 'neg'}"><strong>${r.floating_pnl >= 0 ? '+' : ''}${fmt(r.floating_pnl)}</strong></td>
-          <td class="${r.ddPct < -10 ? 'neg' : (r.ddPct < 0 ? 'warn' : 'pos')}">${r.ddPct.toFixed(2)}%</td>
+          <td class="${r.isDdAlert ? 'neg' : (r.ddPct < 0 ? 'warn' : 'pos')}">
+            ${r.isDdAlert ? `<strong>${r.ddPct.toFixed(2)}%</strong> <span class="badge b-dead">⚠️</span>` : `${r.ddPct.toFixed(2)}%`}
+          </td>
           <td>${r.margin > 0 ? r.margin_level.toFixed(0) + '%' : '-'}</td>
           <td>${r.open_positions}</td>
           <td style="text-align:left">
