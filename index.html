@@ -15,6 +15,8 @@
     .card-demo { border-color: #484f58; background: rgba(139, 148, 158, 0.05); }
     .login-box { max-width: 360px; margin: 12vh auto; display: flex; flex-direction: column; gap: 10px; }
     input, select, button { padding: 9px 12px; border-radius: 6px; border: 1px solid var(--border); background: #0d1117; color: var(--text); }
+    input[type="search"] { width: 170px; }
+    input[type="search"]:focus, select:focus { outline: none; border-color: var(--blue); }
     button { background: #238636; border: none; cursor: pointer; font-weight: 600; }
     button.sec { background: #21262d; border: 1px solid var(--border); }
     .topbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
@@ -63,8 +65,10 @@
       <div>
         <strong style="font-size:17px">MT4/MT5 Fleet Monitor</strong>
         <span id="lastSync" style="font-size:12px; color:var(--muted); margin-left:10px"></span>
+        <span id="visibleCount" style="font-size:12px; color:var(--blue); margin-left:8px"></span>
       </div>
       <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+        <input id="searchAcc" type="search" placeholder="搜尋戶口號碼..." autocomplete="off" />
         <select id="filterType">
           <option value="ALL">全部戶口 (All)</option>
           <option value="LIVE">只睇真倉 (Live Only)</option>
@@ -75,6 +79,9 @@
         </select>
         <select id="filterBroker">
           <option value="ALL">全部 Broker (All Brokers)</option>
+        </select>
+        <select id="filterEa">
+          <option value="ALL">全部 EA (All EAs)</option>
         </select>
         <select id="sortBy">
           <option value="pnl_asc">最深浮虧排頭 (Floating PnL ↑)</option>
@@ -125,16 +132,29 @@
       return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     }
 
-    function updateFilterOptions(selectId, defaultLabel, values) {
+    function parseEaNames(raw) {
+      if (!raw) return [];
+      const stripped = String(raw).replace(/\([^)]*\)/g, "");
+      return [...new Set(
+        stripped.split(",")
+          .map(s => s.trim())
+          .filter(s => s && s !== "-" && !s.toLowerCase().includes("vps_monitor"))
+      )];
+    }
+
+    function updateFilterOptions(selectId, defaultLabel, values, extraOptions = []) {
       const el = document.getElementById(selectId);
       const uniqueSorted = [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b));
-      const key = JSON.stringify(uniqueSorted);
+      const key = JSON.stringify({ uniqueSorted, extraOptions });
       if (el.dataset.opts === key) return;
       const current = el.value || "ALL";
       el.dataset.opts = key;
-      el.innerHTML = `<option value="ALL">${defaultLabel}</option>` +
+      const validValues = new Set(["ALL", ...uniqueSorted, ...extraOptions.map(o => o.value)]);
+      el.innerHTML =
+        `<option value="ALL">${defaultLabel}</option>` +
+        extraOptions.map(o => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join("") +
         uniqueSorted.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join("");
-      el.value = uniqueSorted.includes(current) ? current : "ALL";
+      el.value = validValues.has(current) ? current : "ALL";
     }
 
     async function signIn() {
@@ -183,6 +203,12 @@
       rows = data || [];
       updateFilterOptions("filterVps", "全部 VPS (All VPS)", rows.map(r => r.vps_name));
       updateFilterOptions("filterBroker", "全部 Broker (All Brokers)", rows.map(r => r.broker));
+      updateFilterOptions(
+        "filterEa",
+        "全部 EA (All EAs)",
+        rows.flatMap(r => parseEaNames(r.active_eas)),
+        [{ value: "NONE", label: "未掛 EA (No EA)" }]
+      );
       render();
       document.getElementById("lastSync").textContent =
         "Updated: " + new Date().toLocaleTimeString();
@@ -229,7 +255,8 @@
         const accType = getAccType(r);
         const effCur = getEffectiveCurrency(r);
         const ddPct = r.balance > 0 ? (r.floating_pnl / r.balance) * 100 : 0;
-        return { ...r, st, accType, effCur, ddPct };
+        const eaList = parseEaNames(r.active_eas);
+        return { ...r, st, accType, effCur, ddPct, eaList };
       });
 
       const alerts = enriched.filter(r => r.st.code < 3).length;
@@ -302,15 +329,25 @@
       }
       document.getElementById("kpiGrid").innerHTML = kpiHtml;
 
+      const searchAcc = document.getElementById("searchAcc").value.trim().toLowerCase();
       const filterType = document.getElementById("filterType").value;
       const filterVps = document.getElementById("filterVps").value;
       const filterBroker = document.getElementById("filterBroker").value;
+      const filterEa = document.getElementById("filterEa").value;
 
       const visible = enriched.filter(r =>
+        (!searchAcc || String(r.login || "").toLowerCase().includes(searchAcc)) &&
         (filterType === "ALL" || r.accType === filterType) &&
         (filterVps === "ALL" || (r.vps_name || "") === filterVps) &&
-        (filterBroker === "ALL" || (r.broker || "") === filterBroker)
+        (filterBroker === "ALL" || (r.broker || "") === filterBroker) &&
+        (
+          filterEa === "ALL" ||
+          (filterEa === "NONE" ? r.eaList.length === 0 : r.eaList.includes(filterEa))
+        )
       );
+
+      document.getElementById("visibleCount").textContent =
+        visible.length === enriched.length ? "" : `(顯示 ${visible.length} / ${enriched.length})`;
 
       const sort = document.getElementById("sortBy").value;
       visible.sort((a, b) => {
@@ -324,10 +361,10 @@
         <tr class="${r.st.rowCls}">
           <td><span class="badge ${r.st.cls}">${r.st.label}</span></td>
           <td><span class="badge ${r.accType === 'LIVE' ? 'b-live' : 'b-demo'}">${r.accType}</span></td>
-          <td><strong>${r.vps_name}</strong></td>
-          <td title="${r.server || ''}" style="color:var(--muted)">${r.broker || '-'}</td>
-          <td><strong>${r.login}</strong> <span style="color:var(--muted)">(${r.platform})</span></td>
-          <td>${r.effCur}</td>
+          <td><strong>${escapeHtml(r.vps_name || '')}</strong></td>
+          <td title="${escapeHtml(r.server || '')}" style="color:var(--muted)">${escapeHtml(r.broker || '-')}</td>
+          <td><strong>${r.login}</strong> <span style="color:var(--muted)">(${escapeHtml(r.platform || '')})</span></td>
+          <td>${escapeHtml(r.effCur)}</td>
           <td>${fmt(r.balance)}</td>
           <td>${fmt(r.equity)}</td>
           <td class="${r.floating_pnl >= 0 ? 'pos' : 'neg'}"><strong>${r.floating_pnl >= 0 ? '+' : ''}${fmt(r.floating_pnl)}</strong></td>
@@ -335,10 +372,10 @@
           <td>${r.margin > 0 ? r.margin_level.toFixed(0) + '%' : '-'}</td>
           <td>${r.open_positions}</td>
           <td style="text-align:left">
-            <div class="ea-wrap" title="${r.active_eas || '-'}">${r.active_eas || '-'}</div>
+            <div class="ea-wrap" title="${escapeHtml(r.active_eas || '-')}">${escapeHtml(r.active_eas || '-')}</div>
           </td>
           <td style="text-align:left; color:var(--blue); font-size:12px">
-            <div class="symbols-wrap" title="${r.active_symbols || '-'}">${r.active_symbols || '-'}</div>
+            <div class="symbols-wrap" title="${escapeHtml(r.active_symbols || '-')}">${escapeHtml(r.active_symbols || '-')}</div>
           </td>
           <td>${Math.max(0, r.st.age)}s</td>
         </tr>`).join("");
@@ -348,10 +385,12 @@
       document.getElementById("btnSignIn").addEventListener("click", signIn);
       document.getElementById("btnSignOut").addEventListener("click", signOut);
       document.getElementById("btnRefresh").addEventListener("click", fetchData);
+      document.getElementById("searchAcc").addEventListener("input", render);
       document.getElementById("sortBy").addEventListener("change", render);
       document.getElementById("filterType").addEventListener("change", render);
       document.getElementById("filterVps").addEventListener("change", render);
       document.getElementById("filterBroker").addEventListener("change", render);
+      document.getElementById("filterEa").addEventListener("change", render);
       document.getElementById("password").addEventListener("keydown", (e) => {
         if (e.key === "Enter") signIn();
       });
