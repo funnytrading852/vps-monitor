@@ -31,10 +31,11 @@
       color: #ffb3ad;
     }
     .alert-banner strong { color: var(--red); }
-    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-bottom: 14px; }
     .kpi-label { font-size: 12px; color: var(--muted); }
-    .kpi-val { font-size: 19px; font-weight: 700; margin: 4px 0; }
-    .kpi-sub { font-size: 12px; color: var(--text); opacity: 0.85; }
+    .kpi-val { font-size: 18px; font-weight: 700; margin: 4px 0; }
+    .kpi-sub { font-size: 12px; color: var(--text); opacity: 0.88; line-height: 1.45; }
+    .kpi-divider { border-top: 1px dashed var(--border); margin: 6px 0; }
     .pos { color: var(--green); } .neg { color: var(--red); } .warn { color: var(--amber); }
     .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; white-space: nowrap; }
@@ -131,7 +132,7 @@
     const SUPABASE_URL = "https://viwsnkfvooozzougetld.supabase.co";
     const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_4_fmDI6AMSb09XzsP4nPLQ_DOPLlEeA";
     const OFFLINE_THRESHOLD_SEC = 60;
-    const DD_ALERT_PCT = 5.0; // Trigger alert when DD <= -5.0% (both LIVE and DEMO)
+    const DD_ALERT_PCT = 5.0;
 
     const USD_TO_HKD = 7.80;
     const USC_PER_USD = 100.0;
@@ -139,12 +140,17 @@
     const errEl = document.getElementById("loginErr");
     let sb = null;
     let rows = [];
+    let snapMap = {};
     let timer = null;
 
     function setErr(msg) { errEl.textContent = msg || ""; }
 
     function escapeHtml(s) {
       return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function getTodayHktDateStr() {
+      return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Hong_Kong" });
     }
 
     function parseEaNames(raw) {
@@ -213,9 +219,21 @@
 
     async function fetchData() {
       if (!sb) return;
-      const { data, error } = await sb.from("mt_accounts").select("*");
-      if (error) { console.error(error); return; }
-      rows = data || [];
+      const todayHkt = getTodayHktDateStr();
+      const [accRes, snapRes] = await Promise.all([
+        sb.from("mt_accounts").select("*"),
+        sb.from("mt_daily_snapshots").select("account_key, balance, equity").eq("snap_date", todayHkt)
+      ]);
+      if (accRes.error) { console.error(accRes.error); return; }
+      rows = accRes.data || [];
+
+      snapMap = {};
+      if (!snapRes.error && snapRes.data) {
+        for (const s of snapRes.data) {
+          snapMap[s.account_key] = s;
+        }
+      }
+
       updateFilterOptions("filterVps", "全部 VPS (All VPS)", rows.map(r => r.vps_name));
       updateFilterOptions("filterBroker", "全部 Broker (All Brokers)", rows.map(r => r.broker));
       updateFilterOptions(
@@ -263,6 +281,11 @@
       return Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
 
+    function fmtSignedUsd(n) {
+      const v = Number(n || 0);
+      return `${v >= 0 ? '+' : '-'}$${fmt(Math.abs(v))}`;
+    }
+
     function render() {
       const nowSec = Math.floor(Date.now() / 1000);
       const enriched = rows.map(r => {
@@ -273,13 +296,25 @@
         const isDdAlert = ddPct <= -DD_ALERT_PCT;
         const eaList = parseEaNames(r.active_eas);
         const rowCls = st.rowCls || (isDdAlert ? "row-dd" : "");
-        return { ...r, st, accType, effCur, ddPct, isDdAlert, eaList, rowCls };
+
+        const snap = snapMap[r.account_key];
+        const startEqUsd  = toUsd(snap ? snap.equity : r.equity, effCur);
+        const startBalUsd = toUsd(snap ? snap.balance : r.balance, effCur);
+        const curEqUsd    = toUsd(r.equity, effCur);
+        const curBalUsd   = toUsd(r.balance, effCur);
+        const cfUsd       = toUsd(r.daily_net_cashflow || 0, effCur);
+        const dailyMtmUsd  = (curEqUsd - startEqUsd) - cfUsd;
+        const dailyRealUsd = (curBalUsd - startBalUsd) - cfUsd;
+
+        return {
+          ...r, st, accType, effCur, ddPct, isDdAlert, eaList, rowCls,
+          startEqUsd, startBalUsd, dailyMtmUsd, dailyRealUsd
+        };
       });
 
       const offlineAlerts = enriched.filter(r => r.st.code < 3).length;
       const ddAlerts = enriched.filter(r => r.isDdAlert).sort((a, b) => a.ddPct - b.ddPct);
 
-      // Update browser tab title
       const titleParts = [];
       if (offlineAlerts > 0) titleParts.push(`⚠️ ${offlineAlerts} OFF`);
       if (ddAlerts.length > 0) titleParts.push(`🔥 ${ddAlerts.length} DD≥${DD_ALERT_PCT}%`);
@@ -287,7 +322,6 @@
         ? `[${titleParts.join(" | ")}] VPS Monitor`
         : `✅ ${enriched.length} Online | VPS Monitor`;
 
-      // Render DD >= 5% alert banner
       const bannerEl = document.getElementById("ddAlertBanner");
       if (ddAlerts.length > 0) {
         const itemsHtml = ddAlerts.map(r =>
@@ -303,6 +337,7 @@
 
       const liveAccs = enriched.filter(r => r.accType === "LIVE");
       let liveBalUsd = 0, liveEqUsd = 0, livePnlUsd = 0;
+      let liveStartEqUsd = 0, liveStartBalUsd = 0, liveDailyMtmUsd = 0, liveDailyRealUsd = 0;
       const liveByCur = {};
 
       for (const r of liveAccs) {
@@ -310,6 +345,10 @@
         liveBalUsd += toUsd(r.balance, c);
         liveEqUsd  += toUsd(r.equity, c);
         livePnlUsd += toUsd(r.floating_pnl, c);
+        liveStartEqUsd   += r.startEqUsd;
+        liveStartBalUsd  += r.startBalUsd;
+        liveDailyMtmUsd  += r.dailyMtmUsd;
+        liveDailyRealUsd += r.dailyRealUsd;
 
         if (!liveByCur[c]) liveByCur[c] = { bal: 0, eq: 0, pnl: 0, count: 0 };
         liveByCur[c].bal += r.balance;
@@ -321,16 +360,25 @@
       const liveDdPct = liveBalUsd > 0 ? (livePnlUsd / liveBalUsd) * 100 : 0;
       const liveEqHkd = liveEqUsd * USD_TO_HKD;
       const livePnlHkd = livePnlUsd * USD_TO_HKD;
+      const liveMtmPct = liveStartEqUsd > 0 ? (liveDailyMtmUsd / liveStartEqUsd) * 100 : 0;
+      const liveRealPct = liveStartBalUsd > 0 ? (liveDailyRealUsd / liveStartBalUsd) * 100 : 0;
 
       const demoAccs = enriched.filter(r => r.accType === "DEMO");
       let demoBalUsd = 0, demoEqUsd = 0, demoPnlUsd = 0;
+      let demoStartEqUsd = 0, demoStartBalUsd = 0, demoDailyMtmUsd = 0, demoDailyRealUsd = 0;
       for (const r of demoAccs) {
         const c = r.effCur;
         demoBalUsd += toUsd(r.balance, c);
         demoEqUsd  += toUsd(r.equity, c);
         demoPnlUsd += toUsd(r.floating_pnl, c);
+        demoStartEqUsd   += r.startEqUsd;
+        demoStartBalUsd  += r.startBalUsd;
+        demoDailyMtmUsd  += r.dailyMtmUsd;
+        demoDailyRealUsd += r.dailyRealUsd;
       }
       const demoDdPct = demoBalUsd > 0 ? (demoPnlUsd / demoBalUsd) * 100 : 0;
+      const demoMtmPct = demoStartEqUsd > 0 ? (demoDailyMtmUsd / demoStartEqUsd) * 100 : 0;
+      const demoRealPct = demoStartBalUsd > 0 ? (demoDailyRealUsd / demoStartBalUsd) * 100 : 0;
 
       let kpiHtml = `
         <div class="card">
@@ -341,20 +389,23 @@
         <div class="card card-highlight">
           <div class="kpi-label">ALL LIVE TOTAL (${liveAccs.length} accs | 1 USD = ${USD_TO_HKD} HKD)</div>
           <div class="kpi-val ${livePnlUsd >= 0 ? 'pos' : 'neg'}">
-            DD: ${livePnlUsd >= 0 ? '+' : ''}$${fmt(livePnlUsd)} (${liveDdPct.toFixed(2)}%)
+            DD: ${fmtSignedUsd(livePnlUsd)} (${liveDdPct.toFixed(2)}%)
           </div>
-          <div class="kpi-sub">DD HKD: ${livePnlHkd >= 0 ? '+' : ''}HK$${fmt(livePnlHkd)}</div>
-          <div class="kpi-sub" style="margin-top:4px">
-            <strong>Eq: $${fmt(liveEqUsd)} USD / HK$${fmt(liveEqHkd)}</strong>
-          </div>
+          <div class="kpi-sub">DD HKD: ${livePnlHkd >= 0 ? '+' : '-'}HK$${fmt(Math.abs(livePnlHkd))}</div>
+          <div class="kpi-sub"><strong>Eq: $${fmt(liveEqUsd)} USD / HK$${fmt(liveEqHkd)}</strong></div>
+          <div class="kpi-divider"></div>
+          <div class="kpi-sub">Today MtM: <strong class="${liveDailyMtmUsd >= 0 ? 'pos' : 'neg'}">${fmtSignedUsd(liveDailyMtmUsd)} (${liveMtmPct.toFixed(2)}%)</strong></div>
+          <div class="kpi-sub">Today Realized: <strong class="${liveDailyRealUsd >= 0 ? 'pos' : 'neg'}">${fmtSignedUsd(liveDailyRealUsd)} (${liveRealPct.toFixed(2)}%)</strong></div>
         </div>
         <div class="card card-demo">
           <div class="kpi-label">ALL DEMO TOTAL (${demoAccs.length} demo)</div>
           <div class="kpi-val ${demoPnlUsd >= 0 ? 'pos' : 'neg'}">
-            DD: ${demoPnlUsd >= 0 ? '+' : ''}$${fmt(demoPnlUsd)} (${demoDdPct.toFixed(2)}%)
+            DD: ${fmtSignedUsd(demoPnlUsd)} (${demoDdPct.toFixed(2)}%)
           </div>
-          <div class="kpi-sub">Bal: $${fmt(demoBalUsd)} USD</div>
-          <div class="kpi-sub" style="margin-top:2px">Eq: $${fmt(demoEqUsd)} USD</div>
+          <div class="kpi-sub">Bal: $${fmt(demoBalUsd)} | Eq: $${fmt(demoEqUsd)}</div>
+          <div class="kpi-divider"></div>
+          <div class="kpi-sub">Today MtM: <strong class="${demoDailyMtmUsd >= 0 ? 'pos' : 'neg'}">${fmtSignedUsd(demoDailyMtmUsd)} (${demoMtmPct.toFixed(2)}%)</strong></div>
+          <div class="kpi-sub">Today Realized: <strong class="${demoDailyRealUsd >= 0 ? 'pos' : 'neg'}">${fmtSignedUsd(demoDailyRealUsd)} (${demoRealPct.toFixed(2)}%)</strong></div>
         </div>`;
 
       for (const [cur, g] of Object.entries(liveByCur)) {
