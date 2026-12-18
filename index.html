@@ -62,6 +62,7 @@
       overflow: hidden;
     }
     .ea-wrap { max-width: 170px; color: var(--purple); font-size: 12px; }
+    .ea-sym { color: var(--green); }
   </style>
 </head>
 <body>
@@ -147,6 +148,11 @@
 
     function escapeHtml(s) {
       return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function formatEaHtml(raw) {
+      if (!raw || raw === "-") return "-";
+      return escapeHtml(raw).replace(/(\([^)]*\))/g, '<span class="ea-sym">$1</span>');
     }
 
     function getTodayHktDateStr() {
@@ -468,7 +474,7 @@
           <td>${r.margin > 0 ? r.margin_level.toFixed(0) + '%' : '-'}</td>
           <td>${r.open_positions}</td>
           <td style="text-align:left">
-            <div class="ea-wrap" title="${escapeHtml(r.active_eas || '-')}">${escapeHtml(r.active_eas || '-')}</div>
+            <div class="ea-wrap" title="${escapeHtml(r.active_eas || '-')}">${formatEaHtml(r.active_eas)}</div>
           </td>
           <td style="text-align:left; color:var(--blue); font-size:12px">
             <div class="symbols-wrap" title="${escapeHtml(r.active_symbols || '-')}">${escapeHtml(r.active_symbols || '-')}</div>
